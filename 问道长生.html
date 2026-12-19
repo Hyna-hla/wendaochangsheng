@@ -132,9 +132,9 @@ input[type=range].bgm-vol{flex:1;height:24px;min-width:60px}
 <script>
 /* ===================== 存储保险丝 ===================== */
 let MEM={};
-function sGet(k){try{return localStorage.getItem(k);}catch(e){return MEM[k]||null;}}
-function sSet(k,v){try{localStorage.setItem(k,v);}catch(e){MEM[k]=v;}}
-function sDel(k){try{localStorage.removeItem(k);}catch(e){delete MEM[k];}}
+function sGet(k){if(Object.hasOwn(MEM,k))return MEM[k];try{return localStorage.getItem(k);}catch(e){return null;}}
+function sSet(k,v){try{localStorage.setItem(k,v);delete MEM[k];}catch(e){MEM[k]=v;}}
+function sDel(k){try{localStorage.removeItem(k);delete MEM[k];}catch(e){MEM[k]=null;}}
 
 /* ===================== 工具 ===================== */
 const $=s=>document.querySelector(s);
@@ -5345,9 +5345,15 @@ function isDangerHere(){const p=G.c;return (p.rIdx+1)<REGIONS[p.region].rec;}
 /* ===================== 存取档 ===================== */
 function wdBridge(m,v){try{if(window.WenDao&&typeof window.WenDao[m]==='function')window.WenDao[m](v);}catch(e){}}
 function save(){try{if(G&&G.c){G.c.saveVersion=3;G.c.lastActive=Date.now();sSet('wdcs_save',JSON.stringify({c:G.c}));}}catch(e){}}
+function validCharacter(c){
+  return !!c && [2,3].includes(c.saveVersion) &&
+    Number.isInteger(c.rIdx) && c.rIdx>=0 && c.rIdx<(c.saveVersion===2?10:RL.length) &&
+    Number.isInteger(c.stg) && c.stg>=0 && c.stg<STG.length &&
+    Array.isArray(c.att) && c.att.length===6 && c.att.every(Number.isFinite) &&
+    Array.isArray(c.bag) && Array.isArray(c.eles) && Number.isFinite(c.age) && Number.isFinite(c.y);
+}
 function loadData(d){
-  if(!d||!d.c)return false;
-  if(!d.c.saveVersion || d.c.saveVersion<2){return false;}
+  if(!validCharacter(d?.c))return false;
   /* ===== 十境(旧) → 二十境(新) 迁移 ===== */
   if(d.c.saveVersion===2){
    const OLD_LIFE=[100,200,300,500,800,1200,2000,5000,10000,50000];
@@ -5448,7 +5454,7 @@ const SLOT_MAX=10;
 function slotKey(i){return 'wdcs_slot_'+i;}
 function metaOf(c){return {name:c.name||'',dao:c.dao||'无名',rIdx:c.rIdx||0,stg:c.stg||0,y:c.y||387,age:c.age||0,path:c.path||'',savedAt:Date.now()};}
 function slotInfo(i){
- try{const d=JSON.parse(sGet(slotKey(i)));if(!d||!d.c)return null;return d.meta||metaOf(d.c);}catch(e){return null;}
+ try{const d=JSON.parse(sGet(slotKey(i)));if(!validCharacter(d?.c))return null;return {...metaOf(d.c),savedAt:d.meta?.savedAt||0};}catch(e){return null;}
 }
 function slotSave(i){
   if(!G||!G.c)return false;
@@ -5463,7 +5469,7 @@ function anyArchive(){
  for(let i=0;i<SLOT_MAX;i++)if(slotInfo(i))return true;
  return false;
 }
-function metaLine(m){return esc(m.name)+' · '+RL[m.rIdx].n+' '+STG[m.stg]+' · '+m.age+'岁 · 天玄历'+m.y+'年';}
+function metaLine(m){if(!RL[m.rIdx]||!STG[m.stg])return '档案信息异常';return esc(m.name)+' · '+RL[m.rIdx].n+' '+STG[m.stg]+' · '+m.age+'岁 · 天玄历'+m.y+'年';}
 function metaTime(m){
  const t=new Date(m.savedAt);
  const z=n=>(n<10?'0':'')+n;
@@ -5516,10 +5522,14 @@ function filesHTML(){
 }
 
 /* ---------- 导出 / 导入（跨设备转移） ---------- */
+function archiveKeys(){
+  const keys=['wdcs_save','wdcs_backup','wdcs_dex','wdcs_chronicle','wdcs_legacy','wdcs_legacy2','wdcs_lastlife','wdcs_daoguo'];
+  for(let i=0;i<SLOT_MAX;i++)keys.push(slotKey(i));
+  return keys;
+}
 function exportSave(){
  try{
-  const keys=['wdcs_save','wdcs_backup','wdcs_dex','wdcs_chronicle','wdcs_legacy','wdcs_lastlife','wdcs_daoguo'];
-  for(let i=0;i<SLOT_MAX;i++)keys.push(slotKey(i));
+  const keys=archiveKeys();
   const data={};let n=0;
   keys.forEach(k=>{const v=sGet(k);if(v!==null&&v!==undefined){data[k]=v;n++;}});
   if(!n){alert('尚无任何可导出的进度。');return;}
@@ -5534,17 +5544,53 @@ function exportSave(){
   toast('存档已导出（'+n+' 条数据）');
  }catch(e){alert('导出失败：'+e.message);}
 }
+function readArchive(text){
+  const d=JSON.parse(text);
+  if(d?.game!=='问道长生'||d.ver!==1||!d.data||typeof d.data!=='object'||Array.isArray(d.data))
+    throw new Error('请选择问道长生导出的 JSON 存档');
+  const validKeys=new Set(archiveKeys());
+  const rows=Object.entries(d.data);
+  if(!rows.length)throw new Error('文件中没有存档数据');
+  for(const [key,raw] of rows){
+    if(!validKeys.has(key)||typeof raw!=='string')throw new Error('存档条目不受支持');
+    const item=JSON.parse(raw);
+    let valid=item!==null && typeof item==='object' && !Array.isArray(item);
+    if(key==='wdcs_save'||key==='wdcs_backup'||key.startsWith('wdcs_slot_'))valid=validCharacter(item?.c);
+    if(key==='wdcs_legacy'||key==='wdcs_daoguo')valid=Number.isSafeInteger(item)&&item>=0;
+    if(key==='wdcs_chronicle')valid=Array.isArray(item);
+    if(key==='wdcs_legacy2')valid=valid && Array.isArray(item.wishes) && Array.isArray(item.people);
+    if(!valid)throw new Error('档案内容异常，未更改本机进度（'+key+'）');
+  }
+  return rows;
+}
+function restoreArchive(rows){
+  // Validate the complete bundle before calling this. Roll back earlier writes if a later one fails.
+  const previous=rows.map(([key])=>localStorage.getItem(key));
+  const affected=rows.filter(([key,value])=>sGet(key)!==null && sGet(key)!==value).length;
+  if(affected && !confirm('将覆盖本机 '+affected+' 条同名进度，其他档位保留。继续导入？'))return false;
+  let done=0;
+  try{
+    for(const [key,value] of rows){localStorage.setItem(key,value);done++;}
+  }catch(e){
+    while(done>0){
+      const i=--done, key=rows[i][0];
+      if(previous[i]===null)localStorage.removeItem(key);
+      else localStorage.setItem(key,previous[i]);
+    }
+    throw new Error('浏览器无法写入存档，已撤回本次更改。请检查可用空间。');
+  }
+  for(const [key] of rows)delete MEM[key];
+  return true;
+}
 function importSave(file){
  if(!file)return;
  const fr=new FileReader();
+ fr.onerror=()=>alert('无法读取文件，请重新选择。');
  fr.onload=()=>{
   try{
-   const d=JSON.parse(fr.result);
-   if(!d||d.game!=='问道长生'||!d.data)throw new Error('这不是有效的问道长生存档文件');
-   let n=0;
-   Object.keys(d.data).forEach(k=>{if(/^wdcs_/.test(k)){sSet(k,d.data[k]);n++;}});
-   if(!n)throw new Error('文件中没有存档数据');
-   alert('导入成功（'+n+' 条数据）——'+(G?'当前游玩进度不受影响，可随时在「档卷」读取新档':'回到卷首即可续缘'));
+   const rows=readArchive(fr.result);
+   if(!restoreArchive(rows))return;
+   alert('已导入 '+rows.length+' 条数据。'+(G?'当前角色仍在游玩中，请及时从档卷读取新档。':'回到卷首即可续缘。'));
    if(!G)render();
   }catch(e){alert('导入失败：'+e.message);}
  };
@@ -6864,7 +6910,7 @@ document.addEventListener('click',function(e){
   else if(a==='bakDel'){sDel('wdcs_backup');$('#app').innerHTML=filesHTML();}
   else if(a==='autoDel'){if(confirm('确定删除自动存档（续缘档）？此进度将不可找回。')){sDel('wdcs_save');$('#app').innerHTML=filesHTML();}}
   else if(a==='slotDelTitle'){const i=+v;if(confirm('确定删除档位 '+(i+1)+'？此档进度将不可找回。')){slotDel(i);$('#app').innerHTML=filesHTML();}}
-  else if(a==='clearAll'){if(confirm('确定清空所有存档？\n\n包括：自动档、所有档位、备份、图鉴、史册、轮回记录。\n\n此操作不可撤销！')){sDel('wdcs_save');sDel('wdcs_backup');sDel('wdcs_dex');sDel('wdcs_chronicle');sDel('wdcs_legacy');sDel('wdcs_lastlife');sDel('wdcs_daoguo');for(let i=0;i<SLOT_MAX;i++)slotDel(i);$('#app').innerHTML=filesHTML();alert('所有存档已清空。');}}
+  else if(a==='clearAll'){if(confirm('确定清空所有存档？\n\n包括：自动档、所有档位、备份、图鉴、史册、轮回记录。\n\n此操作不可撤销！')){archiveKeys().forEach(sDel);$('#app').innerHTML=filesHTML();alert('所有存档已清空。');}}
   else if(a==='expSave'){exportSave();}
   else if(a==='impSave'){pickImport();}
   else if(a==='vchr'){$('#app').innerHTML='<h1 class="title">问道长生</h1><div class="sub">轮回史册</div>'+chronicleHTML()+'<div class="center" style="padding:8px"><button class="btn" data-a="back">'+tag('返　回','gray')+' 回到卷首</button></div>';}
